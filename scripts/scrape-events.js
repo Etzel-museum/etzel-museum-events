@@ -11,8 +11,12 @@
 // - Groups items by title, since the source lists the same event once per
 //   date (each with its own time(s)) rather than once with multiple
 //   sessions - we fold those back into one event with N sessions.
-// - Never touches an existing session's capacity/registeredCount - those
-//   are either admin-set or real registration data, not ours to overwrite.
+// - Create-only: once an event exists it belongs to the admin. We never
+//   rewrite its title/description/image, flip it between hidden and visible,
+//   or touch its sessions - we only add dates/times we haven't imported yet.
+// - scrapeState/{eventId} (Admin SDK only, closed to the browser by the
+//   rules) remembers what was already imported, so events and sessions the
+//   admin deleted don't come back on the next run.
 // - Only marks a NEW event active if title/description/image/location/at
 //   least one session all parsed successfully; incomplete ones stay draft
 //   (active: false) for the admin to review.
@@ -99,7 +103,7 @@ async function main() {
     groups.get(card.title).push(card);
   }
 
-  let created = 0, updated = 0, draft = 0, sessionsWritten = 0;
+  let created = 0, existing = 0, deleted = 0, draft = 0, sessionsWritten = 0;
 
   for (const [title, group] of groups) {
     const summary = group[0].summary;
@@ -114,48 +118,61 @@ async function main() {
       for (const time of times) sessions.push({ date, time, dateTime: `${date}T${time}` });
     }
 
-    const fieldsOk = !!(title && summary && imageSrc && location && sessions.length > 0);
     const eventId = 'mod-' + hashString(title);
     const eventRef = db.collection('events').doc(eventId);
-    const existingSnap = await eventRef.get();
+    const stateRef = db.collection('scrapeState').doc(eventId);
+    const eventSnap = await eventRef.get();
+    const stateSnap = await stateRef.get();
 
-    let imageUrl = '';
-    if (imageSrc) {
-      try {
-        imageUrl = await uploadImageToCloudinary(imageSrc);
-      } catch (e) {
-        console.error(`image upload failed for "${title}":`, e.message);
-      }
+    // Imported before and gone now means the admin deleted it.
+    if (!eventSnap.exists && stateSnap.exists) {
+      deleted++;
+      continue;
     }
 
-    const eventData = {
-      title,
-      description: summary,
-      source: 'mod-scrape',
-      updatedAt: admin.firestore.FieldValue.serverTimestamp()
-    };
-    if (imageUrl) eventData.imageUrl = imageUrl;
+    // One batch, so an event is never left behind without its state.
+    const batch = db.batch();
+    let imported = stateSnap.exists ? stateSnap.data().sessionIds : [];
 
-    if (!existingSnap.exists) {
-      eventData.active = fieldsOk;
-      eventData.createdAt = admin.firestore.FieldValue.serverTimestamp();
-      created++;
+    if (eventSnap.exists) {
+      existing++;
+      // Events imported before scrapeState existed: whatever the source lists
+      // today counts as already imported.
+      if (!stateSnap.exists) imported = sessions.map(s => hashString(s.dateTime));
     } else {
-      if (fieldsOk && existingSnap.data().active === false) eventData.active = true;
-      updated++;
+      const fieldsOk = !!(title && summary && imageSrc && location && sessions.length > 0);
+      const eventData = {
+        title,
+        description: summary,
+        source: 'mod-scrape',
+        active: fieldsOk,
+        createdAt: admin.firestore.FieldValue.serverTimestamp(),
+        updatedAt: admin.firestore.FieldValue.serverTimestamp()
+      };
+      if (imageSrc) {
+        try {
+          eventData.imageUrl = await uploadImageToCloudinary(imageSrc);
+        } catch (e) {
+          console.error(`image upload failed for "${title}":`, e.message);
+        }
+      }
+      batch.set(eventRef, eventData);
+      created++;
+      if (!fieldsOk) draft++;
     }
-    if (!fieldsOk) draft++;
-
-    await eventRef.set(eventData, { merge: true });
 
     for (const s of sessions) {
-      const sessionRef = eventRef.collection('sessions').doc(hashString(s.dateTime));
-      const sExisting = await sessionRef.get();
-      if (!sExisting.exists) {
-        await sessionRef.set({ date: s.date, time: s.time, dateTime: s.dateTime, capacity: DEFAULT_CAPACITY, registeredCount: 0 });
-        sessionsWritten++;
-      }
+      const sessionId = hashString(s.dateTime);
+      if (imported.includes(sessionId)) continue;
+      imported.push(sessionId);
+      const sessionRef = eventRef.collection('sessions').doc(sessionId);
+      if ((await sessionRef.get()).exists) continue;
+      batch.set(sessionRef, { date: s.date, time: s.time, dateTime: s.dateTime, capacity: DEFAULT_CAPACITY, registeredCount: 0 });
+      sessionsWritten++;
     }
+
+    batch.set(stateRef, { title, sessionIds: imported });
+    await batch.commit();
   }
 
   // Integrity self-heal: recompute registeredCount from real registrations,
@@ -174,7 +191,7 @@ async function main() {
     }
   }
 
-  const summaryText = `Scraped ${cards.length} cards -> ${groups.size} events (${created} new, ${updated} updated, ${draft} left as draft), ${sessionsWritten} new sessions, ${healed} counters healed.`;
+  const summaryText = `Scraped ${cards.length} cards -> ${groups.size} events (${created} new, ${existing} existing, ${deleted} deleted by admin, ${draft} left as draft), ${sessionsWritten} new sessions, ${healed} counters healed.`;
   console.log(summaryText);
   fs.writeFileSync('last-scrape.json', JSON.stringify({ ranAt: new Date().toISOString(), summary: summaryText }, null, 2));
 }
