@@ -82,6 +82,20 @@
         <div id="glancePanel"><p class="muted">טוען...</p></div>
       </div>
 
+      <details class="card">
+        <summary style="cursor:pointer; font-weight:bold; color:var(--accent);">ייבוא אירועים מאתר המוזיאונים
+          <div class="muted" style="font-weight:normal; margin-top:6px;">מביא לכאן אירועים שפורסמו באתר הרשמי, בלי להקליד אותם. הם נוצרים מוסתרים ומופיעים למבקרים רק אחרי שתלחצו "הצג אירוע".</div>
+        </summary>
+        <ol>
+          <li><a href="https://museums.mod.gov.il/modService/ListController/GetModItems?webUrl=https%3A%2F%2Fmuseums.mod.gov.il&amp;listName=%D7%90%D7%99%D7%A8%D7%95%D7%A2%D7%99%D7%9D&amp;viewName=" target="_blank" rel="noopener">פותחים את רשימת האירועים</a> (נפתחת בלשונית חדשה ונראית כמו ג'יבריש, זה תקין).</li>
+          <li>בלשונית שנפתחה לוחצים <bdi dir="ltr">Ctrl+U</bdi>, ואז <bdi dir="ltr">Ctrl+A</bdi> ו-<bdi dir="ltr">Ctrl+C</bdi>.</li>
+          <li>חוזרים לכאן, לוחצים בתיבה ומדביקים (<bdi dir="ltr">Ctrl+V</bdi>).</li>
+        </ol>
+        <input type="text" id="modPaste" placeholder="לוחצים כאן ומדביקים" autocomplete="off">
+        <div class="msg error hidden" id="modImportMsg"></div>
+        <div id="modImportPreview"></div>
+      </details>
+
       <div class="card">
         <h2>אירוע חדש</h2>
         <form id="newEventForm">
@@ -170,6 +184,7 @@ import {
 import {
   collection, getDocs, getDoc, setDoc, addDoc, deleteDoc, doc, updateDoc, runTransaction, query, orderBy, serverTimestamp
 } from "https://www.gstatic.com/firebasejs/10.13.0/firebase-firestore.js";
+import { setupModImport } from './mod-import.js';
 
 const loginScreen = document.getElementById('loginScreen');
 const dashboard = document.getElementById('dashboard');
@@ -220,6 +235,8 @@ async function uploadImage(file) {
   if (!res.ok) throw new Error(data.error?.message || 'העלאת התמונה נכשלה');
   return data.secure_url;
 }
+
+setupModImport({ db, museumName: 'מוזיאון האצ"ל', uploadImage, onImported: loadEvents });
 
 document.getElementById('newEventForm').addEventListener('submit', async (e) => {
   e.preventDefault();
